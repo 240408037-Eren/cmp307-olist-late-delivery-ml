@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Raw Kaggle CSVs (download via scripts/download_data.py)
+data/raw/*.csv
+data/raw/*.zip
+
+# Model artifacts & env
+.env
+models/*.joblib
+
+# Internal workflow files (never commit)
+_rootRef.md
+_ai_workspace/
+brief_project.md
