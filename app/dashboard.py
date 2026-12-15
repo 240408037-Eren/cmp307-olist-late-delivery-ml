@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from pathlib import Path
+import statistics
 import sys
 import uuid
 
@@ -12,6 +13,7 @@ import streamlit as st
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
+from benchmark import JSONB_SQL, NORMALIZED_SQL, time_query
 from db import get_connection
 from ml_pipeline import CATEGORICAL_COLS, NUMERIC_COLS, classify_risk_tier
 
@@ -30,7 +32,12 @@ def query_df(sql: str, params: tuple | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-tab1, tab2, tab3 = st.tabs(["Model Runs", "Stored Predictions", "Live Order Scoring (2-Way DB)"])
+tab1, tab2, tab3, tab4 = st.tabs([
+    "Model Runs",
+    "Stored Predictions",
+    "Live Order Scoring (2-Way DB)",
+    "Storage Benchmark (3NF vs JSONB)",
+])
 
 with tab1:
     st.subheader("Logged Training Runs (`ml_model_runs`)")
@@ -230,3 +237,50 @@ with tab3:
                 (new_order_id,),
             )
             st.dataframe(persisted, use_container_width=True)
+
+with tab4:
+    st.subheader("Query Latency Benchmark: Normalized 3NF Joins vs. Denormalized JSONB")
+    st.write(
+        "Compares the 6-table normalized 3NF SQL extraction query (`sql/02_ml_features.sql`) "
+        "against a single-table `JSONB` scan (`orders_jsonb_denorm`) across all delivered orders."
+    )
+    runs = st.slider("Benchmark runs per query", min_value=1, max_value=5, value=3)
+    if st.button("Run 3NF vs JSONB Benchmark"):
+        norm_sql = NORMALIZED_SQL.read_text(encoding="utf-8")
+        with st.spinner("Running live PostgreSQL benchmark..."):
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    norm_times, norm_rows = time_query(cur, norm_sql, runs=runs)
+                    json_times, json_rows = time_query(cur, JSONB_SQL, runs=runs)
+
+                    cur.execute(f"EXPLAIN ANALYZE {norm_sql}")
+                    norm_plan = [r["QUERY PLAN"] for r in cur.fetchall()]
+                    cur.execute(f"EXPLAIN ANALYZE {JSONB_SQL}")
+                    json_plan = [r["QUERY PLAN"] for r in cur.fetchall()]
+
+        bench_df = pd.DataFrame([
+            {
+                "Structure": "3NF Normalized (6-table JOIN + CTE)",
+                "Rows": norm_rows,
+                "Mean (ms)": round(statistics.mean(norm_times), 2),
+                "Min (ms)": round(min(norm_times), 2),
+                "Max (ms)": round(max(norm_times), 2),
+            },
+            {
+                "Structure": "Denormalized JSONB (Single table)",
+                "Rows": json_rows,
+                "Mean (ms)": round(statistics.mean(json_times), 2),
+                "Min (ms)": round(min(json_times), 2),
+                "Max (ms)": round(max(json_times), 2),
+            },
+        ])
+        st.dataframe(bench_df, use_container_width=True)
+        st.bar_chart(bench_df.set_index("Structure")["Mean (ms)"])
+
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.caption("3NF `EXPLAIN ANALYZE` (summary)")
+            st.code("\n".join(norm_plan[-3:]), language="text")
+        with col_b:
+            st.caption("JSONB `EXPLAIN ANALYZE` (summary)")
+            st.code("\n".join(json_plan[-3:]), language="text")
